@@ -7,6 +7,7 @@
 
 #include "OplusSpeakerProtection.h"
 
+#include <cerrno>
 #include <chrono>
 #include <climits>
 #include <cstdlib>
@@ -41,8 +42,8 @@
 #define BATTERY_CAPACITY_NODE "/sys/class/power_supply/battery/capacity"
 #define BATTERY_FULL_CAPACITY 100
 #define BATTERY_VOLTAGE_NODE "/sys/class/power_supply/battery/voltage_now"
-// Stock uses this value when the voltage can't be read.
-#define BATTERY_DEFAULT_VOLTAGE 23200
+// Stock OplusSpeakerSia::readVbatValue defaults to 3.3V (0x325aa0) on read failure.
+#define BATTERY_DEFAULT_VOLTAGE 3300000
 
 #define MONITOR_INTERVAL std::chrono::milliseconds(5000)
 
@@ -200,9 +201,15 @@ int OplusSpeakerProtection::getBatteryVoltage()
 
     int fd = ::open(BATTERY_VOLTAGE_NODE, O_RDONLY);
     if (fd >= 0) {
-        if (::read(fd, buf, sizeof(buf) - 1) > 0)
-            voltage = atoi(buf);
+        if (::read(fd, buf, sizeof(buf) - 1) > 0) {
+            int val = atoi(buf);
+            if (val > 0)
+                voltage = val;
+        }
         ::close(fd);
+    } else {
+        PAL_ERR(LOG_TAG, "Failed to open %s (errno %d), using default %d",
+                BATTERY_VOLTAGE_NODE, errno, voltage);
     }
     return voltage;
 }

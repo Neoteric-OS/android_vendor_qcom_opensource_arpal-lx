@@ -27,10 +27,14 @@
 #define SIPA_CALI_DIR "/mnt/vendor/persist/audio"
 #define SIPA_CALI_DIR_FALLBACK "/mnt/vendor/persist/media"
 #define SIPA_CALI_FILE "sipa_w.bin"
+#define SIPA_LP_PROTECT_FILE "/data/vendor/audio/sipa_lp_protect.bin"
 // Each channel has a 20 bytes calibration record and a 16 bytes f0 record.
 #define SIPA_CALI_RECORD_SIZE 20
 #define SIPA_F0_RECORD_SIZE 16
+// Each channel has a 12 bytes LP protection record: f0, lpx, re.
+#define SIPA_LP_PROTECT_RECORD_INTS 3
 
+#define SIPA_CHIP_TYPE_91XX 11
 #define SIPA_MAX_CHANNELS 6
 #define SIPA_DEFAULT_MIN_R0 5000
 #define SIPA_DEFAULT_MAX_R0 8000
@@ -129,7 +133,7 @@ void OplusSpeakerSia::initCalibrationInfo(struct mixer *hwMixer)
         if (!getCtlValue(hwMixer, prefix, "Sipa Type", &type))
             break;
 
-        Channel channel = {SIPA_DEFAULT_MIN_R0, SIPA_DEFAULT_MAX_R0, 0, {}};
+        Channel channel = {type, SIPA_DEFAULT_MIN_R0, SIPA_DEFAULT_MAX_R0, 0, {}};
         getCtlValue(hwMixer, prefix, "Sipa min mohms", &channel.minR0);
         getCtlValue(hwMixer, prefix, "Sipa max mohms", &channel.maxR0);
         getCtlValue(hwMixer, prefix, "Sipa default mohms", &channel.defaultR0);
@@ -248,12 +252,73 @@ int OplusSpeakerSia::buildCalibrationParam(uint32_t miid, std::vector<uint8_t> &
         }
     }
 
-    // Stock appends the gain after the calibration.
+    // Stock appends the gain and chip/LP protection parameters after calibration.
     std::vector<uint8_t> gain;
     if (!buildGainParam(miid, gain))
         param.insert(param.end(), gain.begin(), gain.end());
 
+    appendCheckParams(miid, param);
+
     return param.empty() ? -ENODATA : 0;
+}
+
+bool OplusSpeakerSia::readLpProtectFile(std::vector<int32_t> &values) const
+{
+    const size_t expectedInts = mChannels.size() * SIPA_LP_PROTECT_RECORD_INTS;
+    const size_t expectedBytes = expectedInts * sizeof(int32_t);
+    struct stat st;
+
+    if (mChannels.empty() || mChannels.size() > SIPA_MAX_CHANNELS ||
+        stat(SIPA_LP_PROTECT_FILE, &st) || st.st_size < static_cast<off_t>(expectedBytes))
+        return false;
+
+    int fd = open(SIPA_LP_PROTECT_FILE, O_RDONLY);
+    if (fd < 0)
+        return false;
+
+    values.resize(expectedInts, 0);
+    ssize_t ret = pread(fd, values.data(), expectedBytes, 0);
+    close(fd);
+    return ret == static_cast<ssize_t>(expectedBytes);
+}
+
+// Matches stock OplusSpeakerSia::payloadCheckConfig: IV compensation close for
+// SIA91XX (chip_type 11) and persisted LP protection values.
+void OplusSpeakerSia::appendCheckParams(uint32_t miid, std::vector<uint8_t> &param) const
+{
+    std::vector<int32_t> lpValues;
+    const bool hasLp = readLpProtectFile(lpValues);
+
+    for (uint32_t ch = 0; ch < mChannels.size(); ch++) {
+        const bool ext = ch == 2 || ch == 3;
+        const uint32_t paramId = ext ? PARAM_ID_SIPA_CALI_EXT : PARAM_ID_SIPA_CALI;
+        const uint8_t targetCh = static_cast<uint8_t>((ext ? ch - 2 : ch) + 3);
+        const uint16_t size = 0x10;
+
+        if (mChannels[ch].type == SIPA_CHIP_TYPE_91XX) {
+            uint8_t data[0x14] = {};
+            const float ivRatio[4] = {20.0f, 0.0f, 0.0f, 1.0f};
+
+            data[0] = targetCh;
+            data[1] = sNewAlgo ? 0x02 : 0x52;
+            memcpy(&data[2], &size, sizeof(size));
+            memcpy(&data[4], ivRatio, sizeof(ivRatio));
+            appendParam(param, miid, paramId, data, sizeof(data));
+        }
+
+        if (hasLp) {
+            const int32_t *lp = &lpValues[ch * SIPA_LP_PROTECT_RECORD_INTS];
+            if (lp[0] && lp[1] && lp[2]) {
+                uint8_t data[0x14] = {};
+
+                data[0] = targetCh;
+                data[1] = sNewAlgo ? 0x05 : 0x4e;
+                memcpy(&data[2], &size, sizeof(size));
+                memcpy(&data[4], lp, SIPA_LP_PROTECT_RECORD_INTS * sizeof(int32_t));
+                appendParam(param, miid, paramId, data, sizeof(data));
+            }
+        }
+    }
 }
 
 void OplusSpeakerSia::setVddGain(bool enabled, const OplusVddGain *gain)
@@ -277,13 +342,14 @@ int OplusSpeakerSia::buildGainParam(uint32_t miid, std::vector<uint8_t> &param)
         uint8_t data[0x1c] = {};
         const uint16_t size = 0x18;
         const int32_t limiter = mGain.limiter[ch];
-        const uint32_t end = 0xffffffff;
+        // Stock fills all five trailing int32 slots with -1 (unchanged).
+        const int32_t unchanged[5] = {-1, -1, -1, -1, -1};
 
         data[0] = ext ? ch - 2 : ch;
         data[1] = sNewAlgo ? 0x39 : 0x42;
         memcpy(&data[2], &size, sizeof(size));
         memcpy(&data[4], &limiter, sizeof(limiter));
-        memcpy(&data[0x18], &end, sizeof(end));
+        memcpy(&data[8], unchanged, sizeof(unchanged));
         appendParam(param, miid, ext ? PARAM_ID_SIPA_CALI_EXT : PARAM_ID_SIPA_CALI, data,
                     sizeof(data));
     }

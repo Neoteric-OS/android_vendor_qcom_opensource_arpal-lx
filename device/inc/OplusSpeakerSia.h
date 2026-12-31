@@ -26,6 +26,7 @@ public:
 
 private:
     struct Channel {
+        int type;
         int minR0;
         int maxR0;
         int defaultR0;
@@ -37,6 +38,8 @@ private:
     uint32_t prefixCount() const;
     void initCalibrationInfo(struct mixer *hwMixer);
     bool readCalibrationFile(uint32_t channel, int32_t record[5]) const;
+    bool readLpProtectFile(std::vector<int32_t> &values) const;
+    void appendCheckParams(uint32_t miid, std::vector<uint8_t> &param) const;
 
     static bool sLegacyFormat;
     static bool sNewAlgo;
