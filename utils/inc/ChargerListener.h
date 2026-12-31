@@ -29,14 +29,17 @@
 #ifndef _CHARGER_LISTENER_H_
 #define _CHARGER_LISTENER_H_
 
-#include <sys/epoll.h>
 #ifdef ANDROID
 #include <bits/epoll_event.h>
+#define epoll_event __kernel_epoll_event
+#include <linux/eventpoll.h>
+#undef epoll_event
 #else
 #include <fcntl.h>
 #include <cstring>
 #include <functional>
 #endif
+#include <sys/epoll.h>
 
 #define MAX_EVENTS 3
 
